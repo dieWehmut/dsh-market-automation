@@ -1,0 +1,11 @@
+node_modules/
+coverage/
+dist/
+*.tgz
+*.log
+.DS_Store
+
+# Virtual DSH preview home: regenerated each run and holds ephemeral session tokens
+test-home/*
+!test-home/run-preview.sh
+!test-home/self-update.cjs
