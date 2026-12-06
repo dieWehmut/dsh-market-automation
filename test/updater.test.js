@@ -47,7 +47,7 @@ const fakeTransport = (options = {}) => {
         return reply({ ok: true, outcome: 'reloaded', from: '1.0.0', to: '1.9.0' }, 200);
       }
       if (path === '/dsh-market/update') {
-        if (options.legacyUnavailable) return reply({ error: 'legacy route unavailable' }, 404);
+        if (options.legacyUnavailable) return reply({ error: 'legacy route unavailable' }, options.legacyUnavailableStatus ?? 404);
         if (options.busy) return reply({ error: 'operation busy' }, 409);
         if (options.failed && !options.legacyUnavailable) return reply({ error: 'install failed' }, 500);
         const parsed = JSON.parse(init.body);
@@ -244,6 +244,32 @@ test('operation busy and explicit failures never fabricate success', async () =>
   await sFail.start();
   assert.equal(sFail.snapshot().state, 'failed');
   assert.match(sFail.snapshot().error, /fixture failure/);
+});
+
+test('a 405 legacy route falls back to the v1 update API for ordinary packages but never for the market itself', async () => {
+  const t = fakeTransport({ legacyUnavailable: true, legacyUnavailableStatus: 405 });
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr: okHmr(), logger: {} });
+  await scheduler.start();
+  const state = scheduler.snapshot();
+  assert.equal(state.results.length, 2);
+
+  // Ordinary package: 405 means the legacy route is gone, so the v1 operation API must take over.
+  const other = state.results.find(result => result.name === 'other-plugin');
+  assert.equal(other.state, 'succeeded');
+  assert.equal(other.operationId, 'op-other-plugin');
+  assert.equal(other.activation, 'live');
+  assert.equal(other.via, undefined);
+  assert.equal(t.calls.filter(call => call.path === '/dsh-market/api/v1/updates').length, 1);
+
+  // The market itself must never be routed to the v1 operation API; 405 stays a reported failure.
+  const market = state.results.find(result => result.name === 'dshmarket');
+  assert.equal(market.state, 'failed');
+  assert.equal(market.via, 'legacy-immediate');
+  assert.match(market.error, /legacy route unavailable/);
+  assert.equal(state.state, 'failed');
+  assert.ok(!t.calls.some(call => call.path.includes('operationId=op-dshmarket')), 'the market must not fall back to the v1 operation API');
+  assert.ok(!t.calls.some(call => call.path.endsWith('/reload-self')), 'a failed market update must not call reload-self');
+  assert.equal(t.calls.filter(call => call.path === '/dsh-market/update').length, 2);
 });
 
 test('invalid summary and offline transport set retry state and a next check', async () => {
