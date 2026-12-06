@@ -12,3 +12,8 @@ test-home/*
 
 # Local release tarball verification report (the tarball stays ignored in dist/)
 release-pack.json
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
