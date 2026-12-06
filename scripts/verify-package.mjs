@@ -95,7 +95,8 @@ async function main() {
   if (releaseMode) assert.ok(existsSync(resolve(root, 'dist', tarball.filename)), 'npm pack did not create the expected release tarball');
   const releaseTarball = resolve(root, 'dist', tarball.filename);
   if (releaseMode) {
-    verifyReleaseBoundary(process.env.RELEASE_TAG, readdirSync(dirname(releaseTarball)).filter(file => file.endsWith('.tgz')).sort());
+    const releaseTag = process.env.RELEASE_TAG ?? `v${manifest.version}`;
+    verifyReleaseBoundary(releaseTag, readdirSync(dirname(releaseTarball)).filter(file => file.endsWith('.tgz')).sort());
   }
   if (existsSync(releaseTarball)) {
     const contents = readFileSync(releaseTarball);
