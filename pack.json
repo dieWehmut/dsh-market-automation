@@ -3,10 +3,10 @@
     "id": "dsh-market-automation@1.1.1",
     "name": "dsh-market-automation",
     "version": "1.1.1",
-    "size": 9920,
-    "unpackedSize": 32386,
-    "shasum": "fbeddc69e43547814b24d7a617c3765cff33f728",
-    "integrity": "sha512-Wddbqc4Qcsv/roVVDktB5m18JQai5CrrsYvG9ag9UJLFA0gBq9S+zXhXwORyUXqwFbEdGoH8yVtzW6nUN/ozrg==",
+    "size": 10313,
+    "unpackedSize": 33537,
+    "shasum": "21e24e05338a421844ca91a09e0366f5552d4066",
+    "integrity": "sha512-ztnFTVoGnfuP8gGMIunnAMlv/fTR631o7hx5VvLMYyzyTIwV1OPDb9vy7qVeJBlhGZvFdBSykGMEyhClvp/hOw==",
     "filename": "dsh-market-automation-1.1.1.tgz",
     "files": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "path": "README.md",
-        "size": 2693,
+        "size": 3844,
         "mode": 420
       },
       {

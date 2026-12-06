@@ -10,8 +10,34 @@ For this profile's dshmarket 1.86.x host and Web client.
 
 Immediate install/uninstall accepts the risk that an active agent loses the affected plugin. Updates preserve the market's operation semantics and error reporting. This package does not patch dshmarket's files.
 
+## Requirements
+
+- A DSH profile that provides `webServer` and `connection`, such as the `web` profile. The package injects both.
+- A dshmarket host in the 1.86.x line, which serves the native immediate update endpoint and the public v1 update API this package calls.
+- Node.js 22 or 24 to run the tests and the verification scripts; the release workflow runs on Node.js 24.
+
+## Installation
+
+The package is not published to npm. Install it into the web profile from GitHub:
+
+```bash
+dsh plugin --profile web add github:dieWehmut/dsh-market-automation
+```
+
+Or install the v1.1.1 release tarball, which is the artifact the market listing points at:
+
+```bash
+dsh plugin --profile web add -w "https://github.com/dieWehmut/dsh-market-automation/releases/download/v1.1.1/dsh-market-automation-1.1.1.tgz"
+```
+
+`dsh plugin` forwards its remaining arguments to pnpm in the profile directory, and the DSH profile is itself a pnpm workspace root, hence `-w`. The bundle metadata carries `cordis.patch.yml`, which inserts this plugin into the profile layer stack.
+
 ## Configuration and updates
 
 The package includes `cordis.patch.yml` through its DSH bundle metadata. The package intentionally accepts an omitted or legacy empty configuration without requiring a configuration schema and defaults to a 30-second startup delay and a 6-hour interval. `startupMs` may be zero or greater; `intervalMs` must be at least 60000 milliseconds. Invalid values use those defaults.
 
 Contributions are limited to three change entries per pull request. The PR template records package-manifest changes and release-tarball verification. `npm run verify:package` checks compatible package metadata, lockfile alignment, the PR policy, and a fresh `npm pack --dry-run` manifest. `npm run verify:release` verifies and packs the exact tarball used by the release workflow, without publishing to npm.
+
+## License
+
+MIT, Copyright (c) 2026 dsh-market-automation contributors. See [LICENSE](LICENSE).
