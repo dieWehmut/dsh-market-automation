@@ -2,9 +2,10 @@
 
 For this profile's dshmarket 1.86.x host and Web client.
 
-- The Web adapter removes only `busyPolicy` from dshmarket install/update/uninstall and source-migration POSTs. It preserves all native responses and adds `confirmAgentsRunning: true` to compatible update/uninstall operations; new update API requests keep their operation semantics.
-- The host checks dshmarket's public update summary after startup and every 6 hours. It installs only rows with `updateAvailable: true`, in sequence, with `dshmarket` / `dsh-market` last. It uses dshmarket's host compatibility filter and public update operation API; local file/link sources are not offered as updates by dshmarket.
-- dshmarket's own public update operation reloads its host code. A package whose host reports a restart requirement remains a restart requirement; this package never restarts DSH.
+- The Web adapter removes only `busyPolicy` from dshmarket install/update/uninstall and source-migration POSTs. It preserves all native responses and adds `confirmAgentsRunning: true` to those operations; new update API requests keep their operation semantics. Explicit local-development requests with `restore: true` are passed through unchanged, retaining dshmarket's native local-source safeguards.
+- The host checks dshmarket's public update summary after startup and every 6 hours. It installs only summary rows explicitly marked `source: "npm"`, in sequence, with `dshmarket` / `dsh-market` last. The summary supplies a host-compatible target; the native immediate update API verifies the exact target again. Local file/link and unknown sources are never updated automatically.
+- Updates use the native immediate endpoint with `confirmAgentsRunning: true` so the public v1 asynchronous adapter cannot discard the confirmation and fall back to an agent drain. If that endpoint is unavailable, the v1 operation API remains the fallback. After dshmarket updates, the scheduler calls `reload-self` and verifies its running version through capabilities; a lost operation additionally requires a changed bootId.
+- A package whose hot reload cannot be verified remains a restart requirement or a failure, not a fabricated live success. This package never calls DSH restart endpoints or restarts DSH.
 - `GET /dsh-market-automation/status` reports the last check and outcomes. `POST /dsh-market-automation/run` triggers the same single-flight cycle; a same-origin request is required.
 
 Immediate install/uninstall accepts the risk that an active agent loses the affected plugin. Updates preserve the market's operation semantics and error reporting. This package does not patch dshmarket's files.

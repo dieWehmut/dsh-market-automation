@@ -3,10 +3,10 @@
     "id": "dsh-market-automation@1.1.1",
     "name": "dsh-market-automation",
     "version": "1.1.1",
-    "size": 9596,
-    "unpackedSize": 31046,
-    "shasum": "5a57127e0d62e3519ae0b63857571880696fb487",
-    "integrity": "sha512-i8LmTAOzIqSyXN0L585UfcLNqhCodCE0moW8rChRlFlsLuVJm5uBM1f1xptSfdaWi92b/evJBYZjuxAAtbzuXg==",
+    "size": 9920,
+    "unpackedSize": 32386,
+    "shasum": "fbeddc69e43547814b24d7a617c3765cff33f728",
+    "integrity": "sha512-Wddbqc4Qcsv/roVVDktB5m18JQai5CrrsYvG9ag9UJLFA0gBq9S+zXhXwORyUXqwFbEdGoH8yVtzW6nUN/ozrg==",
     "filename": "dsh-market-automation-1.1.1.tgz",
     "files": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "path": "README.md",
-        "size": 2089,
+        "size": 2693,
         "mode": 420
       },
       {
@@ -31,7 +31,7 @@
       },
       {
         "path": "lib/client.js",
-        "size": 2605,
+        "size": 2713,
         "mode": 420
       },
       {
@@ -46,7 +46,7 @@
       },
       {
         "path": "lib/updater.js",
-        "size": 16850,
+        "size": 17478,
         "mode": 420
       },
       {
