@@ -1,6 +1,6 @@
 
 const fs=require('node:fs/promises');
-const home='/root/dsh工作区/dsh-plugin-automation/test-home';
+const home='/root/dsh工作区/dsh-market-automation/test-home';
 const result=home+'/self-update-result.json';
 (async()=>{
  const state=JSON.parse(await fs.readFile(home+'/state.json','utf8'));

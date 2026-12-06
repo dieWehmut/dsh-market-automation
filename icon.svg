@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="title description">
+  <title id="title">Market automation</title>
+  <desc id="description">A market chart icon</desc>
+  <rect width="64" height="64" rx="16" fill="#1e1e1e"/>
+  <path d="M16 48h32v4H16zM16 32h8v12h-8zM28 20h8v24h-8zM40 12h8v32h-8z" fill="#4ade80"/>
+</svg>

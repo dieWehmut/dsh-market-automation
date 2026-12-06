@@ -1,6 +1,6 @@
 {
-  "name": "dsh-plugin-automation",
-  "version": "1.0.0",
+  "name": "dsh-market-automation",
+  "version": "1.1.1",
   "description": "Immediate dshmarket installs/uninstalls and scheduled compatible plugin updates.",
   "type": "module",
   "main": "./lib/index.js",
@@ -12,13 +12,15 @@
   },
   "files": [
     "lib",
-    "client.js",
     "cordis.patch.yml",
     "README.md",
-    "assets"
+    "LICENSE",
+    "icon.svg"
   ],
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test --experimental-test-isolation=none test/*.test.js",
+    "verify:package": "npm pack --dry-run --json --ignore-scripts > pack.json && node scripts/verify-package.mjs",
+    "verify:release": "mkdir -p dist && npm pack --pack-destination dist --json --ignore-scripts > release-pack.json && node scripts/verify-package.mjs --release"
   },
   "dsh": {
     "bundle": {
@@ -29,5 +31,14 @@
       "platform": "web",
       "immediately": true
     }
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dieWehmut/dsh-market-automation.git"
+  },
+  "homepage": "https://github.com/dieWehmut/dsh-market-automation#readme",
+  "bugs": {
+    "url": "https://github.com/dieWehmut/dsh-market-automation/issues"
+  },
+  "license": "MIT"
 }

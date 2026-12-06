@@ -4,114 +4,392 @@ import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { selectUpdates, UpdateScheduler } from '../lib/updater.js';
 
-const summary = { schema: 'dsh-market/update-api/v1', checked: 5, updatable: 2, packages: [
-  { name: 'dshmarket', source: 'npm', installedVersion: '1.0.0', latestVersion: '1.9.0' },
-  { name: 'other-plugin', source: 'npm', installedVersion: '1.0.0', latestVersion: '1.1.0' },
-]};
-const hmr = { calls: 0, async runExclusive(fn) { this.calls++; return fn(); }, async reconcileProfile() { return { pending: [], warnings: [], restartReason: null }; } };
+const summary = {
+  schema: 'dsh-market/update-api/v1',
+  checked: 5,
+  updatable: 2,
+  packages: [
+    { name: 'dshmarket', source: 'npm', installedVersion: '1.0.0', latestVersion: '1.9.0' },
+    { name: 'other-plugin', source: 'npm', installedVersion: '1.0.0', latestVersion: '1.1.0' },
+  ],
+};
+
+const okHmr = () => ({
+  calls: 0,
+  async runExclusive(fn) { this.calls++; return fn(); },
+  async reconcileProfile() { return { pending: [], warnings: [], restartReason: null }; },
+});
+
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status });
+
 const fakeTransport = (options = {}) => {
   const calls = [];
-  return { calls, fn: async (path, init) => {
-    calls.push({ path, body: init?.body });
-    if (path.includes('summary')) return reply(summary);
-    if (path.includes('/capabilities')) return reply({ marketVersion: '1.9.0' });
-    if (path.endsWith('/updates')) {
-      if (options.busy) return reply({ error: 'operation busy' }, 409);
-      const { packageName } = JSON.parse(init.body);
-      return reply({ operation: { operationId: 'op-' + packageName, state: 'running' } }, 202);
-    }
-    if (path.includes('/operations')) {
-      const id = new URL(path, 'http://local').searchParams.get('operationId');
-      const name = id.slice(3); const version = name === 'dshmarket' ? '1.9.0' : '1.1.0';
-      return reply({ operation: { operationId: id, packageName: name, state: options.failed ? 'failed' : 'succeeded', installedVersion: version, outcome: { activation: options.restart ? 'restart-required' : 'live', restartRequired: !!options.restart }, failure: options.failed ? { message: 'deliberate fixture failure' } : null } });
-    }
-    throw new Error('unexpected path ' + path);
-  }};
+  let reloadedSelf = false;
+  return {
+    calls,
+    fn: async (path, init) => {
+      calls.push({ path, method: init?.method ?? 'GET', body: init?.body });
+      if (path.includes('summary')) return reply(summary);
+      if (path.includes('/capabilities')) {
+        return reply({
+          marketVersion: reloadedSelf ? '1.9.0' : '1.0.0',
+          bootId: reloadedSelf ? 'pid-2' : 'pid-1',
+        });
+      }
+      if (path.endsWith('/reload-self')) {
+        if (options.selfReloadOutcome === 'restart-needed') {
+          return reply({ ok: false, outcome: 'restart-needed', detail: 'host module kept old code' }, 502);
+        }
+        if (options.selfReloadOutcome === 'refused') {
+          return reply({ ok: false, outcome: 'refused', error: 'new version failed to load' }, 422);
+        }
+        reloadedSelf = true;
+        return reply({ ok: true, outcome: 'reloaded', from: '1.0.0', to: '1.9.0' }, 200);
+      }
+      if (path === '/dsh-market/update') {
+        const parsed = JSON.parse(init.body);
+        assert.equal(parsed.confirmAgentsRunning, true);
+        const version = parsed.name === 'dshmarket' ? '1.9.0' : '1.1.0';
+        return reply({
+          ok: true,
+          activation: { [parsed.name]: { state: options.restart ? 'restart' : 'live' } },
+          installed: { [parsed.name]: { version } },
+        }, 200);
+      }
+      if (path.endsWith('/updates')) {
+        if (options.busy) return reply({ error: 'operation busy' }, 409);
+        const { packageName } = JSON.parse(init.body);
+        return reply({ operation: { operationId: 'op-' + packageName, state: 'running' } }, 202);
+      }
+      if (path.includes('/operations')) {
+        const id = new URL(path, 'http://local').searchParams.get('operationId');
+        const name = id.slice(3);
+        const version = name === 'dshmarket' ? '1.9.0' : '1.1.0';
+        if (options.agentsBusy) {
+          return reply({
+            operation: {
+              operationId: id,
+              packageName: name,
+              state: 'failed',
+              installedVersion: '1.0.0',
+              failure: { code: 'AGENTS_RUNNING', message: 'Agents are running' },
+            },
+          });
+        }
+        if (options.rolledBack) {
+          return reply({
+            operation: {
+              operationId: id,
+              packageName: name,
+              state: 'rolled-back',
+              installedVersion: '1.0.0',
+              failure: { code: 'TRIAL_FAILED', message: 'rolled back after trial boot' },
+            },
+          });
+        }
+        return reply({
+          operation: {
+            operationId: id,
+            packageName: name,
+            state: options.failed ? 'failed' : 'succeeded',
+            installedVersion: version,
+            outcome: {
+              activation: options.restart ? 'restart' : 'live',
+              restartRequired: !!options.restart,
+            },
+            failure: options.failed ? { message: 'deliberate fixture failure' } : null,
+          },
+        });
+      }
+      throw new Error('unexpected path ' + path);
+    },
+  };
 };
-test('selects compatible public targets, keeps linked packages untouched, and updates market last', () => {
-  assert.deepEqual(selectUpdates({ ...summary, packages: [...summary.packages, { name: 'local', source: 'linked', latestVersion: '2.0.0' }] }), [
-    { name: 'other-plugin', version: '1.1.0', installed: '1.0.0', self: false },
-    { name: 'dshmarket', version: '1.9.0', installed: '1.0.0', self: true },
-  ]);
+
+test('selects compatible public targets, skips linked/file packages, and updates market last', () => {
+  assert.deepEqual(
+    selectUpdates({
+      ...summary,
+      packages: [
+        ...summary.packages,
+        { name: 'local-link', source: 'linked', latestVersion: '2.0.0' },
+        { name: 'local-file', source: 'file', latestVersion: '2.0.0' },
+      ],
+    }),
+    [
+      { name: 'other-plugin', version: '1.1.0', installed: '1.0.0', source: 'npm', self: false },
+      { name: 'dshmarket', version: '1.9.0', installed: '1.0.0', source: 'npm', self: true },
+    ],
+  );
 });
-test('updates each package through public operations, hot reloads ordinary packages, and verifies market reload', async () => {
-  const t = fakeTransport(); const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+
+test('refreshes summary, updates ordinary plugins first, invokes reload-self for market, and verifies bootId + marketVersion', async () => {
+  const t = fakeTransport();
+  const hmr = okHmr();
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
   await scheduler.start();
   const state = scheduler.snapshot();
-  assert.equal(state.state, 'succeeded'); assert.equal(state.results.length, 2);
-  assert.equal(state.results[0].activation, 'live'); assert.equal(state.results[0].hmr.state, 'reloaded');
+  assert.equal(state.state, 'succeeded');
+  assert.equal(state.results.length, 2);
+  assert.equal(state.results[0].name, 'other-plugin');
+  assert.equal(state.results[0].activation, 'live');
+  assert.equal(state.results[0].hmr.state, 'reloaded');
+  assert.equal(state.results[1].name, 'dshmarket');
   assert.equal(state.results[1].selfReload.state, 'reloaded');
-  assert.deepEqual(t.calls.filter(c => c.path.endsWith('/updates')).map(c => JSON.parse(c.body)), [{ packageName: 'other-plugin' }, { packageName: 'dshmarket' }]);
+  assert.equal(state.results[1].selfReload.bootId, 'pid-2');
+  assert.ok(t.calls.some(c => c.path === '/dsh-market/api/v1/updates/summary?refresh=1'));
+  assert.ok(t.calls.some(c => c.path === '/dsh-market/reload-self' && c.method === 'POST'));
+  assert.deepEqual(
+    t.calls.filter(c => c.path.endsWith('/updates')).map(c => JSON.parse(c.body)),
+    [{ packageName: 'other-plugin' }, { packageName: 'dshmarket' }],
+  );
 });
-test('restart-required remains distinct when HMR reports a restart reason', async () => {
-  const t = fakeTransport({ restart: true });
-  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr: { runExclusive: fn => fn(), reconcileProfile: async () => ({ restartReason: 'native addon changed', pending: [], warnings: [] }) }, logger: {} });
-  await scheduler.start(); assert.equal(scheduler.snapshot().state, 'restart-required');
+
+test('falls back to immediate /dsh-market/update with confirmAgentsRunning when agents are running', async () => {
+  const t = fakeTransport({ agentsBusy: true });
+  const hmr = okHmr();
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  const state = scheduler.snapshot();
+  assert.equal(state.state, 'succeeded');
+  assert.equal(state.results[0].via, 'legacy-immediate');
+  assert.equal(state.results[0].activation, 'live');
+  assert.equal(state.results[1].selfReload.state, 'reloaded');
+  const legacyCalls = t.calls.filter(c => c.path === '/dsh-market/update').map(c => JSON.parse(c.body));
+  assert.deepEqual(legacyCalls, [
+    { name: 'other-plugin', confirmAgentsRunning: true, compatVersion: '1.1.0' },
+    { name: 'dshmarket', confirmAgentsRunning: true, compatVersion: '1.9.0' },
+  ]);
 });
+
+test('pending HMR entries for updated package force restart-required and never report live', async () => {
+  const t = fakeTransport();
+  const hmr = {
+    runExclusive: fn => fn(),
+    reconcileProfile: async () => ({
+      restartReason: undefined,
+      pending: [{ url: 'file:///profile/node_modules/other-plugin/lib/index.js', reason: 'unmanaged-plugin' }],
+      warnings: [],
+    }),
+  };
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  const state = scheduler.snapshot();
+  assert.equal(state.state, 'restart-required');
+  assert.equal(state.results[0].hmr.state, 'restart-required');
+  assert.equal(state.results[0].activation, 'restart-required');
+  assert.equal(state.results[0].restartRequired, true);
+});
+
+test('market self-update guards restartRequired and does not fabricate live when reload-self returns restart-needed or refused', async () => {
+  const tRestart = fakeTransport({ restart: true });
+  const s1 = new UpdateScheduler({ transport: tRestart.fn, pollMs: 1, hmr: okHmr(), logger: {} });
+  await s1.start();
+  assert.equal(s1.snapshot().state, 'restart-required');
+  assert.equal(s1.snapshot().results[1].restartRequired, true);
+  assert.equal(tRestart.calls.filter(c => c.path === '/dsh-market/reload-self').length, 0);
+
+  const tNeed = fakeTransport({ selfReloadOutcome: 'restart-needed' });
+  const s2 = new UpdateScheduler({ transport: tNeed.fn, pollMs: 1, hmr: okHmr(), logger: {} });
+  await s2.start();
+  assert.equal(s2.snapshot().state, 'restart-required');
+  assert.equal(s2.snapshot().results[1].selfReload.state, 'restart-needed');
+
+  const tRefused = fakeTransport({ selfReloadOutcome: 'refused' });
+  const s3 = new UpdateScheduler({ transport: tRefused.fn, pollMs: 1, hmr: okHmr(), logger: {} });
+  await s3.start();
+  assert.equal(s3.snapshot().state, 'failed');
+  assert.equal(s3.snapshot().results[1].selfReload.state, 'refused');
+});
+
+test('rolled-back operation terminates cleanly as failed', async () => {
+  const t = fakeTransport({ rolledBack: true });
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr: okHmr(), logger: {} });
+  await scheduler.start();
+  const state = scheduler.snapshot();
+  assert.equal(state.state, 'failed');
+  assert.equal(state.results[0].rolledBack, true);
+  assert.equal(state.results[0].name, 'other-plugin');
+});
+
 test('a missing HMR service is not silently called a hot reload', async () => {
-  const t = fakeTransport(); const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, logger: {} });
-  await scheduler.start(); assert.equal(scheduler.snapshot().state, 'failed'); assert.match(scheduler.snapshot().results[0].error, /hot reload failed/);
+  const t = fakeTransport();
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, logger: {} });
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'failed');
+  assert.match(scheduler.snapshot().results[0].error, /hot reload failed/);
 });
+
 test('single flight returns the same Promise and runs one summary request', async () => {
-  const t = fakeTransport(); const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 10, hmr, logger: {} });
-  const first = scheduler.start(); const second = scheduler.start();
-  assert.equal(first, second); await first;
+  const t = fakeTransport();
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 10, hmr: okHmr(), logger: {} });
+  const first = scheduler.start();
+  const second = scheduler.start();
+  assert.equal(first, second);
+  await first;
   assert.equal(t.calls.filter(c => c.path.includes('summary')).length, 1);
 });
-test('operation busy is a failure, never a fabricated success', async () => {
-  const t = fakeTransport({ busy: true }); const scheduler = new UpdateScheduler({ transport: t.fn, hmr, logger: {} });
-  await scheduler.start(); assert.equal(scheduler.snapshot().state, 'failed'); assert.match(scheduler.snapshot().error, /operation busy/);
+
+test('operation busy and explicit failures never fabricate success', async () => {
+  const tBusy = fakeTransport({ busy: true });
+  const sBusy = new UpdateScheduler({ transport: tBusy.fn, hmr: okHmr(), logger: {} });
+  await sBusy.start();
+  assert.equal(sBusy.snapshot().state, 'failed');
+  assert.match(sBusy.snapshot().error, /operation busy/);
+
+  const tFail = fakeTransport({ failed: true });
+  const sFail = new UpdateScheduler({ transport: tFail.fn, hmr: okHmr(), logger: {} });
+  await sFail.start();
+  assert.equal(sFail.snapshot().state, 'failed');
+  assert.match(sFail.snapshot().error, /fixture failure/);
 });
-test('an explicit operation failure is preserved', async () => {
-  const t = fakeTransport({ failed: true }); const scheduler = new UpdateScheduler({ transport: t.fn, hmr, logger: {} });
-  await scheduler.start(); assert.equal(scheduler.snapshot().state, 'failed'); assert.match(scheduler.snapshot().error, /fixture failure/);
-});
+
 test('invalid summary and offline transport set retry state and a next check', async () => {
   for (const transport of [async () => reply({ packages: [] }), async () => { throw new Error('offline'); }]) {
-    const scheduler = new UpdateScheduler({ transport, logger: {} }); await scheduler.start();
-    assert.equal(scheduler.snapshot().state, 'failed'); assert.ok(scheduler.snapshot().error); assert.ok(scheduler.snapshot().nextCheckAt);
+    const scheduler = new UpdateScheduler({ transport, logger: {} });
+    await scheduler.start();
+    assert.equal(scheduler.snapshot().state, 'failed');
+    assert.ok(scheduler.snapshot().error);
+    assert.ok(scheduler.snapshot().nextCheckAt);
     assert.ok(Date.parse(scheduler.snapshot().nextCheckAt) - Date.now() <= 600000);
   }
 });
-test('a self-reload losing its operation is confirmed by live capabilities', async () => {
-  let count = 0;
+
+test('a self-reload losing its operation requires both target version and changed bootId', async () => {
+  let capCalls = 0;
   const transport = async path => {
-    if (path.includes('/capabilities')) return reply({ marketVersion: ++count === 1 ? '1.86.0' : '1.86.1' });
+    if (path.includes('/capabilities')) {
+      capCalls++;
+      return reply(capCalls === 1 ? { marketVersion: '1.86.0', bootId: 'boot-1' } : { marketVersion: '1.86.1', bootId: 'boot-2' });
+    }
     if (path.includes('/operations')) return reply({ error: 'operation not found in this host process' }, 404);
     if (path.endsWith('/updates')) return reply({ operation: { operationId: 'self-op' } }, 202);
     throw new Error(path);
   };
   const scheduler = new UpdateScheduler({ transport, pollMs: 1, logger: {} });
   const result = await scheduler.update({ name: 'dshmarket', self: true, installed: '1.86.0', version: '1.86.1' });
-  assert.equal(result.state, 'succeeded'); assert.equal(result.selfReload.state, 'reloaded'); assert.equal(result.installed, '1.86.1');
+  assert.equal(result.state, 'succeeded');
+  assert.equal(result.selfReload.state, 'reloaded');
+  assert.equal(result.selfReload.bootId, 'boot-2');
 });
-test('a lost market operation is not success without version confirmation', async () => {
-  const transport = async path => path.includes('/capabilities') ? reply({ marketVersion: '1.86.0' }) : path.includes('/operations') ? reply({ error: 'not found' }, 404) : reply({ operation: { operationId: 'self-op' } }, 202);
+
+test('a lost market operation is not success without changed version and bootId confirmation', async () => {
+  const transport = async path => path.includes('/capabilities')
+    ? reply({ marketVersion: '1.86.0', bootId: 'boot-1' })
+    : path.includes('/operations')
+      ? reply({ error: 'not found' }, 404)
+      : reply({ operation: { operationId: 'self-op' } }, 202);
   const scheduler = new UpdateScheduler({ transport, pollMs: 1, logger: {} });
-  assert.equal((await scheduler.update({ name: 'dshmarket', version: '1.86.1' })).state, 'failed');
+  assert.equal((await scheduler.update({ name: 'dshmarket', self: true, installed: '1.86.0', version: '1.86.1' })).state, 'failed');
 });
-test('client strips only install/uninstall drain policy and preserves the uninstall confirmation', async () => {
+
+test('reconcile escapes an inherited HMR executing store before runExclusive', async () => {
+  const { AsyncLocalStorage } = await import('node:async_hooks');
+  const executing = new AsyncLocalStorage();
+  let ranExclusive = false;
+  const hmr = {
+    executing,
+    runExclusive(fn) {
+      if (executing.getStore()) return Promise.reject(new Error('HMR transactions cannot be nested'));
+      ranExclusive = true;
+      return Promise.resolve(fn());
+    },
+    async reconcileProfile() { return { pending: [], warnings: [], restartReason: null }; },
+  };
+  const scheduler = new UpdateScheduler({ transport: async () => reply({}), hmr });
+  const result = await executing.run(true, () => scheduler.reconcile('other-plugin'));
+  assert.equal(ranExclusive, true, 'runExclusive must run outside the inherited store');
+  assert.equal(result.state, 'reloaded');
+});
+
+test('legacy immediate fallback uses the 20min operation budget, not a 300s timeout', async () => {
+  const calls = [];
+  const transport = async (path, init) => {
+    calls.push({ path, init });
+    if (path.includes('summary')) return reply({ schema: 'dsh-market/update-api/v1', checked: 1, updatable: 1, packages: [{ name: 'other-plugin', source: 'npm', installedVersion: '1.0.0', latestVersion: '1.1.0' }] });
+    if (path.endsWith('/updates')) return reply({ operation: { operationId: 'op-other-plugin', state: 'running' } }, 202);
+    if (path.includes('/operations')) return reply({ operation: { operationId: 'op-other-plugin', packageName: 'other-plugin', state: 'failed', installedVersion: '1.0.0', failure: { code: 'AGENTS_RUNNING', message: 'Agents are running' } } });
+    if (path === '/dsh-market/update') return reply({ ok: true, activation: { 'other-plugin': { state: 'live' } }, installed: { 'other-plugin': { version: '1.1.0' } } }, 200);
+    throw new Error('unexpected path ' + path);
+  };
+  const scheduler = new UpdateScheduler({ transport, hmr: okHmr(), logger: { info() {}, warn() {}, error() {} } });
+  await scheduler.start();
+  const legacy = calls.find(c => c.path === '/dsh-market/update');
+  assert.ok(legacy, 'legacy fallback must be invoked on AGENTS_RUNNING');
+  assert.equal(legacy.init.timeoutMs, 1200000, 'legacy client timeout must match the 20min operation budget');
+  const result = scheduler.status.results.find(r => r.name === 'other-plugin');
+  assert.equal(result.state, 'succeeded');
+});
+
+test('client immediately strips busyPolicy and confirms running agents for both (url, init) and Request forms', async () => {
   const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8');
-  const requests = []; let effectDisposer; let fetchCalls = 0;
-  const response = (body, status = 200) => ({ status, json: async () => body, clone() { return this; } });
-  const window = { fetch: async (url, options) => { fetchCalls++; requests.push({ url, options }); if (url === '/dsh-market/uninstall' && !requests.slice(0, -1).some(request => request.url === '/dsh-market/uninstall')) return response({ error: 'Agents are running', agentsBusy: true, runningAgents: ['a'] }, 409); return response({ ok: true }); } };
+  const requests = [];
+  let effectDisposer;
+  const window = {
+    fetch: async (input, options) => {
+      if (input instanceof Request) {
+        requests.push({ url: new URL(input.url).pathname, body: await input.text() });
+      } else {
+        requests.push({ url: String(input), body: options?.body });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  };
   let moduleFactory;
-  window.__ModuleLoader__ = { load(spec) { if (spec.id === 'dsh-plugin-automation') moduleFactory = spec.factory; } };
-  const context = vm.createContext({ window, URL, JSON, console, Request, location: { href: 'http://local/' } });
+  window.__ModuleLoader__ = { load(spec) { if (spec.id === 'dsh-market-automation') moduleFactory = spec.factory; } };
+  const context = vm.createContext({ window, URL, JSON, console, Request, Response, location: { href: 'http://local/' } });
   new vm.Script(source).runInContext(context);
-  const plugin = moduleFactory(); context.window.__DSH_PLUGIN__ = plugin;
+  const plugin = moduleFactory();
   const lifecycle = { effect(fn) { effectDisposer = fn(); } };
-  context.window.__DSH_PLUGIN__.apply(lifecycle);
-  await window.fetch('/other', { method: 'POST', body: '{}' });
-  await window.fetch('/dsh-market/install', { method: 'POST', body: JSON.stringify({ name: 'test', busyPolicy: 'drain' }) });
-  await window.fetch('/dsh-market/uninstall', { method: 'POST', body: JSON.stringify({ name: 'test', busyPolicy: 'drain' }) });
-  await window.fetch('/dsh-market/uninstall', { method: 'POST', body: JSON.stringify({ name: 'test', busyPolicy: 'drain' }) });
-  assert.equal(requests[0].options.body, '{}');
-  assert.equal(JSON.parse(requests[1].options.body).busyPolicy, undefined);
-  assert.equal(JSON.parse(requests[2].options.body).confirmAgentsRunning, undefined);
-  assert.equal(JSON.parse(requests[3].options.body).confirmAgentsRunning, true);
+  plugin.apply(lifecycle);
+
+  await window.fetch('/other', { method: 'POST', body: JSON.stringify({ busyPolicy: 'drain' }) });
+  await window.fetch('/dsh-market/install', { method: 'POST', body: JSON.stringify({ url: 'https://example.com', busyPolicy: 'drain' }) });
+  await window.fetch('/dsh-market/update', { method: 'POST', body: JSON.stringify({ name: 'pkg-a', busyPolicy: 'drain' }) });
+  await window.fetch('/dsh-market/uninstall', { method: 'POST', body: JSON.stringify({ name: 'pkg-a', busyPolicy: 'drain' }) });
+  await window.fetch(new Request('http://local/dsh-market/uninstall', { method: 'POST', body: JSON.stringify({ name: 'pkg-b', busyPolicy: 'drain' }) }));
+  await window.fetch('/dsh-market/install', { method: 'POST', body: 'not-json' });
+
+  assert.equal(JSON.parse(requests[0].body).busyPolicy, 'drain');
+  assert.deepEqual(JSON.parse(requests[1].body), { url: 'https://example.com' });
+  assert.deepEqual(JSON.parse(requests[2].body), { name: 'pkg-a', confirmAgentsRunning: true });
+  assert.deepEqual(JSON.parse(requests[3].body), { name: 'pkg-a', confirmAgentsRunning: true });
+  assert.deepEqual(JSON.parse(requests[4].body), { name: 'pkg-b', confirmAgentsRunning: true });
+  assert.equal(requests[5].body, 'not-json');
+
   effectDisposer();
-  await window.fetch('/dsh-market/install', { body: JSON.stringify({ busyPolicy: 'drain' }) });
-  assert.equal(JSON.parse(requests.at(-1).options.body).busyPolicy, 'drain');
+  await window.fetch('/dsh-market/install', { method: 'POST', body: JSON.stringify({ busyPolicy: 'drain' }) });
+  assert.equal(JSON.parse(requests.at(-1).body).busyPolicy, 'drain');
+});
+
+
+test('apply accepts omitted and legacy empty config, with validated timing overrides', async t => {
+  const timers = [];
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalSetInterval = globalThis.setInterval;
+  globalThis.setTimeout = (fn, delay) => { const timer = { fn, delay, unref() {} }; timers.push(timer); return timer; };
+  globalThis.setInterval = (fn, delay) => { const timer = { fn, delay, unref() {} }; timers.push(timer); return timer; };
+  t.after(() => { globalThis.setTimeout = originalSetTimeout; globalThis.setInterval = originalSetInterval; });
+  const { apply } = await import('../lib/index.js');
+  function context() {
+    let dispose;
+    return {
+      webServer: { getOrigin: () => 'http://local', register: () => () => {} },
+      connection: { authenticatedUrl: origin => origin, admit: () => ({}) },
+      logger: () => ({}),
+      effect: fn => { dispose = fn; },
+      dispose: () => dispose?.(),
+    };
+  }
+  for (const [config, expectedDelays] of [
+    [undefined, [30000, 21600000]],
+    [{}, [30000, 21600000]],
+    [{ startupMs: -1, intervalMs: 59999 }, [30000, 21600000]],
+    [{ startupMs: 0, intervalMs: 60000 }, [0, 60000]],
+  ]) {
+    const ctx = context();
+    apply(ctx, config);
+    assert.deepEqual(timers.splice(0).map(timer => timer.delay), expectedDelays);
+    ctx.dispose();
+  }
 });

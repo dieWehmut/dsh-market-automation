@@ -9,3 +9,6 @@ dist/
 test-home/*
 !test-home/run-preview.sh
 !test-home/self-update.cjs
+
+# Local release tarball verification report (the tarball stays ignored in dist/)
+release-pack.json

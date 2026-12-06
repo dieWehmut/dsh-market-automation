@@ -1,0 +1,61 @@
+[
+  {
+    "id": "dsh-market-automation@1.1.1",
+    "name": "dsh-market-automation",
+    "version": "1.1.1",
+    "size": 9596,
+    "unpackedSize": 31046,
+    "shasum": "5a57127e0d62e3519ae0b63857571880696fb487",
+    "integrity": "sha512-i8LmTAOzIqSyXN0L585UfcLNqhCodCE0moW8rChRlFlsLuVJm5uBM1f1xptSfdaWi92b/evJBYZjuxAAtbzuXg==",
+    "filename": "dsh-market-automation-1.1.1.tgz",
+    "files": [
+      {
+        "path": "LICENSE",
+        "size": 1090,
+        "mode": 420
+      },
+      {
+        "path": "README.md",
+        "size": 2089,
+        "mode": 420
+      },
+      {
+        "path": "cordis.patch.yml",
+        "size": 148,
+        "mode": 420
+      },
+      {
+        "path": "icon.svg",
+        "size": 381,
+        "mode": 420
+      },
+      {
+        "path": "lib/client.js",
+        "size": 2605,
+        "mode": 420
+      },
+      {
+        "path": "lib/index.js",
+        "size": 2852,
+        "mode": 420
+      },
+      {
+        "path": "lib/session.js",
+        "size": 3717,
+        "mode": 384
+      },
+      {
+        "path": "lib/updater.js",
+        "size": 16850,
+        "mode": 420
+      },
+      {
+        "path": "package.json",
+        "size": 1314,
+        "mode": 420
+      }
+    ],
+    "entryCount": 9,
+    "bundled": []
+  }
+]
