@@ -1,13 +1,13 @@
 [
   {
-    "id": "dsh-market-automation@1.1.1",
+    "id": "dsh-market-automation@1.1.2",
     "name": "dsh-market-automation",
-    "version": "1.1.1",
-    "size": 10313,
-    "unpackedSize": 33537,
-    "shasum": "21e24e05338a421844ca91a09e0366f5552d4066",
-    "integrity": "sha512-ztnFTVoGnfuP8gGMIunnAMlv/fTR631o7hx5VvLMYyzyTIwV1OPDb9vy7qVeJBlhGZvFdBSykGMEyhClvp/hOw==",
-    "filename": "dsh-market-automation-1.1.1.tgz",
+    "version": "1.1.2",
+    "size": 10972,
+    "unpackedSize": 36332,
+    "shasum": "13c1341d8e9961567b263fd26a634af1dec04852",
+    "integrity": "sha512-g5msEbIBPdG8nsy4Y30dvHyjkjwf+AubWMyij72ScBnPAKpfCHuqX7cL5/gu/3dl0YmQOxr/tnzRfHK61eOOtg==",
+    "filename": "dsh-market-automation-1.1.2.tgz",
     "files": [
       {
         "path": "LICENSE",
@@ -16,7 +16,7 @@
       },
       {
         "path": "README.md",
-        "size": 3844,
+        "size": 4086,
         "mode": 420
       },
       {
@@ -46,7 +46,7 @@
       },
       {
         "path": "lib/updater.js",
-        "size": 17478,
+        "size": 20031,
         "mode": 420
       },
       {

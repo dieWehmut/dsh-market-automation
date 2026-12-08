@@ -20,7 +20,7 @@ const expectedFiles = [
 
 function verifyRepository() {
   assert.equal(manifest.name, 'dsh-market-automation');
-  assert.equal(manifest.version, '1.1.1');
+  assert.equal(manifest.version, '1.1.2');
   assert.equal(lockfile.name, manifest.name);
   assert.equal(lockfile.version, manifest.version);
   assert.equal(lockfile.packages?.['']?.name, manifest.name);
@@ -42,7 +42,7 @@ function verifyRepository() {
   assert.match(release, /npm ci/);
   assert.match(release, /npm test/);
   assert.match(release, /npm run verify:release/);
-  assert.match(release, /files:\s*dist\/dsh-market-automation-1\.1\.1\.tgz(?:\s|$)/);
+  assert.match(release, /files:\s*dist\/dsh-market-automation-1\.1\.2\.tgz(?:\s|$)/);
   assert.ok(!/npm publish|softprops\/action-gh-release[^]*npm publish/.test(release));
 }
 
@@ -70,8 +70,8 @@ export function verifyPullRequest(pullRequestBody) {
   assert.ok(manifestChanges, 'PR body must declare package manifest changes');
   if (!/^(none|n\/a|no changes)\b/i.test(manifestChanges)) {
     assert.match(manifestChanges, /dsh-market-automation/);
-    assert.match(manifestChanges, /1\.1\.1/);
-    assert.match(pullRequestBody, /dsh-market-automation-1\.1\.1\.tgz/);
+    assert.match(manifestChanges, /1\.1\.2/);
+    assert.match(pullRequestBody, /dsh-market-automation-1\.1\.2\.tgz/);
   }
 }
 

@@ -14,6 +14,14 @@ const summary = {
   ],
 };
 
+const newCandidateSummary = {
+  ...summary,
+  updatable: 1,
+  packages: [
+    { name: 'new-plugin', source: 'npm', installedVersion: '1.0.0', latestVersion: '1.1.0' },
+  ],
+};
+
 const okHmr = () => ({
   calls: 0,
   async runExclusive(fn) { this.calls++; return fn(); },
@@ -25,11 +33,18 @@ const reply = (body, status = 200) => new Response(JSON.stringify(body), { statu
 const fakeTransport = (options = {}) => {
   const calls = [];
   let reloadedSelf = false;
+  let currentSummary = summary;
+  const failedNames = new Set();
   return {
     calls,
+    setSummary(value) { currentSummary = value; },
+    failNextUpdate(name) { failedNames.add(name); },
     fn: async (path, init) => {
       calls.push({ path, method: init?.method ?? 'GET', body: init?.body });
-      if (path.includes('summary')) return reply(summary);
+      if (path.includes('summary')) {
+        if (currentSummary instanceof Error) throw currentSummary;
+        return reply(currentSummary);
+      }
       if (path.includes('/capabilities')) {
         return reply({
           marketVersion: reloadedSelf ? '1.9.0' : '1.0.0',
@@ -51,6 +66,7 @@ const fakeTransport = (options = {}) => {
         if (options.busy) return reply({ error: 'operation busy' }, 409);
         if (options.failed && !options.legacyUnavailable) return reply({ error: 'install failed' }, 500);
         const parsed = JSON.parse(init.body);
+        if (failedNames.has(parsed.name)) return reply({ error: 'deliberate fixture failure' }, 500);
         assert.equal(parsed.confirmAgentsRunning, true);
         const version = parsed.name === 'dshmarket' ? '1.9.0' : '1.1.0';
         return reply({
@@ -180,6 +196,308 @@ test('pending HMR entries for updated package force restart-required and never r
   assert.equal(state.results[0].hmr.state, 'restart-required');
   assert.equal(state.results[0].activation, 'restart-required');
   assert.equal(state.results[0].restartRequired, true);
+});
+
+test('reconciles a transient HMR-only restart on the next empty update round', async () => {
+  const t = fakeTransport();
+  const hmr = okHmr();
+  let pending = [{ url: '/x/node_modules/other-plugin/lib/index.js', reason: 'module-comparison' }];
+  let reconciliations = 0;
+  hmr.reconcileProfile = async () => {
+    reconciliations++;
+    return { pending, warnings: [], restartReason: null };
+  };
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'restart-required');
+
+  pending = [];
+  t.setSummary({ ...summary, updatable: 0, packages: [] });
+  await scheduler.start();
+  const state = scheduler.snapshot();
+  assert.equal(state.state, 'succeeded');
+  assert.equal(state.results[0].hmr.state, 'reloaded');
+  assert.equal(state.results[0].activation, 'live');
+  assert.equal(state.results[0].restartRequired, false);
+  assert.equal(reconciliations, 2);
+
+  await scheduler.start();
+  assert.equal(reconciliations, 2, 'a recovered restart does not reconcile again');
+});
+
+test('recovers a previous HMR-only result alongside new candidates and merges by package name', async () => {
+  const t = fakeTransport();
+  const hmr = okHmr();
+  let pending = [{ url: '/x/node_modules/other-plugin/lib/index.js', reason: 'module-comparison' }];
+  let reconciliations = 0;
+  hmr.reconcileProfile = async () => {
+    reconciliations++;
+    return { pending, warnings: [], restartReason: null };
+  };
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'restart-required');
+
+  pending = [];
+  t.setSummary(newCandidateSummary);
+  await scheduler.start();
+  let state = scheduler.snapshot();
+  assert.equal(state.state, 'succeeded');
+  assert.deepEqual(state.results.map(result => result.name), ['other-plugin', 'dshmarket', 'new-plugin']);
+  assert.equal(state.results.find(result => result.name === 'other-plugin').activation, 'live');
+  assert.equal(state.results.find(result => result.name === 'new-plugin').activation, 'live');
+  assert.equal(reconciliations, 3);
+  assert.deepEqual(
+    t.calls.filter(call => call.path === '/dsh-market/update').map(call => JSON.parse(call.body).name),
+    ['other-plugin', 'dshmarket', 'new-plugin'],
+  );
+
+  await scheduler.start();
+  state = scheduler.snapshot();
+  assert.deepEqual(state.results.map(result => result.name), ['other-plugin', 'dshmarket', 'new-plugin']);
+  assert.equal(reconciliations, 4, 'only the repeated new candidate is reconciled');
+
+  t.setSummary({ ...summary, updatable: 0, packages: [] });
+  await scheduler.start();
+  assert.equal(reconciliations, 4, 'recovered results are not compensated again');
+});
+
+test('replaces a previous result when the same package is a new update candidate', async () => {
+  const t = fakeTransport();
+  const hmr = okHmr();
+  let pending = [{ url: '/x/node_modules/other-plugin/lib/index.js', reason: 'module-comparison' }];
+  let reconciliations = 0;
+  hmr.reconcileProfile = async () => {
+    reconciliations++;
+    return { pending, warnings: [], restartReason: null };
+  };
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+
+  pending = [];
+  t.setSummary({ ...summary, updatable: 1, packages: [summary.packages[1]] });
+  await scheduler.start();
+  const state = scheduler.snapshot();
+  assert.deepEqual(state.results.map(result => result.name), ['other-plugin', 'dshmarket']);
+  assert.equal(state.results.find(result => result.name === 'other-plugin').state, 'succeeded');
+  assert.equal(state.results.find(result => result.name === 'other-plugin').restartReason, null);
+  assert.equal(reconciliations, 2, 'the fresh update replaces the previous pending result without compensation');
+  assert.deepEqual(
+    t.calls.filter(call => call.path === '/dsh-market/update').map(call => JSON.parse(call.body).name),
+    ['other-plugin', 'dshmarket', 'other-plugin'],
+  );
+});
+
+test('keeps host-module restart-required when later rounds still have pending HMR entries', async () => {
+  const t = fakeTransport();
+  const hmr = okHmr();
+  const hostModulePending = [{ name: 'other-plugin', reason: 'host-module' }];
+  let reconciliations = 0;
+  hmr.reconcileProfile = async () => {
+    reconciliations++;
+    return {
+      pending: reconciliations === 3 ? [] : [...hostModulePending],
+      warnings: [],
+      restartReason: reconciliations === 1 ? null : 'host-module',
+    };
+  };
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  t.setSummary(newCandidateSummary);
+  await scheduler.start();
+
+  let state = scheduler.snapshot();
+  assert.equal(state.state, 'restart-required');
+  assert.deepEqual(state.results.map(result => result.name), ['other-plugin', 'dshmarket', 'new-plugin']);
+  const hostModuleResult = state.results.find(result => result.name === 'other-plugin');
+  assert.equal(hostModuleResult.hmr.state, 'restart-required');
+  assert.equal(hostModuleResult.activation, 'restart-required');
+  assert.equal(hostModuleResult.restartRequired, true);
+  assert.deepEqual(hostModuleResult.hmr.pending, hostModulePending);
+  const newPluginResult = state.results.find(result => result.name === 'new-plugin');
+  assert.equal(newPluginResult.hmr.state, 'restart-required');
+  assert.equal(newPluginResult.activation, 'restart-required', 'a global host-module reason still requires restart');
+  assert.equal(newPluginResult.restartRequired, true);
+  assert.equal(reconciliations, 3);
+
+  t.setSummary({ ...summary, updatable: 0, packages: [] });
+  await scheduler.start();
+  state = scheduler.snapshot();
+  assert.equal(state.state, 'restart-required');
+  assert.equal(state.results.find(result => result.name === 'other-plugin').restartRequired, true);
+  assert.equal(reconciliations, 5, 'pending A is compensated again while recovered B is retained');
+});
+
+test('does not retry or downgrade an explicit update restart on an empty round', async () => {
+  const t = fakeTransport({ restart: true });
+  const hmr = okHmr();
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'restart-required');
+
+  t.setSummary(newCandidateSummary);
+  await scheduler.start();
+  let state = scheduler.snapshot();
+  assert.equal(state.state, 'restart-required');
+  assert.deepEqual(state.results.map(result => result.name), ['other-plugin', 'dshmarket', 'new-plugin']);
+  assert.equal(state.results.find(result => result.name === 'other-plugin').activation, 'restart-required');
+  assert.equal(state.results.find(result => result.name === 'other-plugin').restartRequired, true);
+  assert.equal(state.results.find(result => result.name === 'other-plugin').hmr.state, 'reloaded');
+  assert.equal(hmr.calls, 2, 'only the new candidate is reconciled');
+
+  t.setSummary({ ...summary, updatable: 0, packages: [] });
+  await scheduler.start();
+  state = scheduler.snapshot();
+  assert.equal(state.state, 'restart-required');
+  assert.equal(hmr.calls, 2, 'explicit update restart must not trigger compensation');
+});
+
+test('does not retry failed updates on later rounds without candidates', async () => {
+  const t = fakeTransport({ failed: true });
+  const hmr = okHmr();
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'failed');
+  const updates = t.calls.filter(call => call.path === '/dsh-market/update').length;
+
+  t.setSummary({ ...summary, updatable: 0, packages: [] });
+  await scheduler.start();
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'failed');
+  assert.equal(t.calls.filter(call => call.path === '/dsh-market/update').length, updates);
+  assert.equal(hmr.calls, 0);
+});
+
+test('does not retry failed HMR compensation on every later round', async () => {
+  const t = fakeTransport();
+  const hmr = okHmr();
+  let reconciliations = 0;
+  hmr.reconcileProfile = async () => {
+    reconciliations++;
+    if (reconciliations === 1) {
+      return { pending: [{ url: '/x/node_modules/other-plugin/lib/index.js', reason: 'module-comparison' }], warnings: [], restartReason: null };
+    }
+    if (reconciliations === 2) throw new Error('HMR unavailable');
+    return { pending: [], warnings: [], restartReason: null };
+  };
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  t.setSummary(newCandidateSummary);
+  await scheduler.start();
+
+  let state = scheduler.snapshot();
+  assert.equal(state.state, 'failed');
+  const failed = state.results.find(result => result.name === 'other-plugin');
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.error, /HMR unavailable/);
+  assert.equal(state.results.find(result => result.name === 'new-plugin').state, 'succeeded');
+  assert.equal(reconciliations, 3);
+
+  t.setSummary({ ...summary, updatable: 0, packages: [] });
+  await scheduler.start();
+  state = scheduler.snapshot();
+  assert.equal(state.state, 'failed');
+  assert.equal(reconciliations, 3, 'failed compensation is retained without another retry');
+});
+
+test('retains HMR-only history across summary failures and invalid candidate summaries', async () => {
+  const t = fakeTransport();
+  const hmr = okHmr();
+  let pending = [{ url: '/x/node_modules/other-plugin/lib/index.js', reason: 'module-comparison' }];
+  let reconciliations = 0;
+  hmr.reconcileProfile = async () => {
+    reconciliations++;
+    return { pending, warnings: [], restartReason: null };
+  };
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  const previous = scheduler.snapshot().results;
+
+  t.setSummary(new Error('summary transport failed'));
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'failed');
+  assert.deepEqual(scheduler.snapshot().results, previous);
+  assert.equal(reconciliations, 1);
+
+  t.setSummary({ schema: 'dsh-market/update-api/v1', packages: null });
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'failed');
+  assert.deepEqual(scheduler.snapshot().results, previous);
+  assert.equal(reconciliations, 1);
+
+  pending = [];
+  t.setSummary(newCandidateSummary);
+  await scheduler.start();
+  assert.equal(scheduler.snapshot().state, 'succeeded');
+  assert.equal(scheduler.snapshot().results.find(result => result.name === 'other-plugin').activation, 'live');
+  assert.equal(reconciliations, 3);
+});
+
+test('merges a failed same-package update with the previous HMR restart requirement', async () => {
+  const t = fakeTransport();
+  const hmr = okHmr();
+  let pending = [{ url: '/x/node_modules/other-plugin/lib/index.js', reason: 'module-comparison' }];
+  let reconciliations = 0;
+  let failedUpdates = 0;
+  hmr.reconcileProfile = async () => {
+    reconciliations++;
+    return { pending, warnings: [], restartReason: null };
+  };
+  const scheduler = new UpdateScheduler({ transport: t.fn, pollMs: 1, hmr, logger: {} });
+  await scheduler.start();
+  t.failNextUpdate('other-plugin');
+  failedUpdates++;
+  t.setSummary({ ...summary, updatable: 1, packages: [summary.packages[1]] });
+  await scheduler.start();
+
+  let state = scheduler.snapshot();
+  assert.equal(state.state, 'failed');
+  const failed = state.results.find(result => result.name === 'other-plugin');
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.error, /deliberate fixture failure/);
+  assert.equal(failed.activation, 'restart-required');
+  assert.equal(failed.restartRequired, true);
+  assert.equal(failed.restartReason, 'hmr-only');
+  assert.deepEqual(failed.hmr.pending, pending);
+  assert.equal(failedUpdates, 1);
+  assert.equal(reconciliations, 1);
+
+  t.setSummary({ ...summary, updatable: 0, packages: [] });
+  pending = [];
+  await scheduler.start();
+  state = scheduler.snapshot();
+  const recovered = state.results.find(result => result.name === 'other-plugin');
+  assert.equal(state.state, 'failed', 'the failed fresh update remains a failure');
+  assert.match(recovered.error, /deliberate fixture failure/);
+  assert.equal(recovered.activation, 'live');
+  assert.equal(recovered.restartRequired, false);
+  assert.equal(recovered.restartReason, null);
+  assert.equal(recovered.hmr.state, 'reloaded');
+  assert.equal(reconciliations, 2);
+  await scheduler.start();
+  assert.equal(reconciliations, 2, 'a recovered merged result is not compensated again');
+});
+
+test('does not retain rolled-back or successful results for repeated compensation', async () => {
+  const rolledBackTransport = fakeTransport({ rolledBack: true, legacyUnavailable: true });
+  const rollbackScheduler = new UpdateScheduler({ transport: rolledBackTransport.fn, pollMs: 1, hmr: okHmr(), logger: {} });
+  await rollbackScheduler.start();
+  assert.equal(rollbackScheduler.snapshot().results[0].rolledBack, true);
+  rolledBackTransport.setSummary({ ...summary, updatable: 0, packages: [] });
+  await rollbackScheduler.start();
+  assert.equal(rollbackScheduler.snapshot().state, 'failed');
+  assert.equal(rolledBackTransport.calls.filter(call => call.path.endsWith('/updates')).length, 1);
+
+  const successfulTransport = fakeTransport();
+  const hmr = okHmr();
+  const successfulScheduler = new UpdateScheduler({ transport: successfulTransport.fn, pollMs: 1, hmr, logger: {} });
+  await successfulScheduler.start();
+  successfulTransport.setSummary({ ...summary, updatable: 0, packages: [] });
+  await successfulScheduler.start();
+  assert.equal(successfulScheduler.snapshot().state, 'succeeded');
+  assert.equal(hmr.calls, 1);
+  await successfulScheduler.start();
+  assert.equal(hmr.calls, 1);
 });
 
 test('market self-update guards restartRequired and does not fabricate live when reload-self returns restart-needed or refused', async () => {

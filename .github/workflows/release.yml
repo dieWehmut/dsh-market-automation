@@ -23,4 +23,4 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/dsh-market-automation-1.1.1.tgz
+          files: dist/dsh-market-automation-1.1.2.tgz
